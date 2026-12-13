@@ -1,0 +1,97 @@
+
+name: OUSL Student API DevSecOps Pipeline
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_REPOSITORY: ousl-student-api
+
+jobs:
+
+  devsecops:
+    name: Build, Scan and Publish
+    runs-on: ubuntu-latest
+
+    steps:
+
+      # 1. Checkout source code
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 2. Configure Java 17
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+
+      # 3. Build and test application
+      - name: Build and Test with Maven
+        run: mvn -B clean verify
+
+      # 4. SonarCloud SAST and Quality Gate
+      - name: SonarCloud Analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: >
+          mvn -B
+          org.sonarsource.scanner.maven:sonar-maven-plugin:sonar
+          -Dsonar.qualitygate.wait=true
+          -Dsonar.qualitygate.timeout=600
+
+      # 5. Build Docker image with Git commit SHA
+      - name: Build Docker Image
+        run: |
+          docker build \
+            -t ousl-student-api:${{ github.sha }} .
+
+      # 6. Trivy vulnerability scan
+      - name: Trivy Security Scan
+        uses: aquasecurity/trivy-action@0.36.0
+        with:
+          image-ref: ousl-student-api:${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL
+
+      # 7. Configure AWS credentials using OIDC
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # 8. Login to Amazon ECR
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # 9. Tag and push Docker image to ECR
+      - name: Push Docker Image to ECR
+        run: |
+          docker tag \
+            ousl-student-api:${{ github.sha }} \
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+
+          docker push \
+            ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+
+      # 10. Deployment information
+      - name: Display Deployment Information
+        run: |
+          echo "DevSecOps Pipeline Completed Successfully"
+          echo "Docker Image:"
+          echo "${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}"
